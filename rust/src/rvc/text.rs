@@ -135,6 +135,89 @@ impl SpokenFilter {
 /// Text as it has to be spoken. A dash is read aloud as "minus", so it becomes
 /// a comma between words; inside a number it is dropped and the digits are
 /// glued back together.
+fn under_thousand(n: u64) -> String {
+    const UNITS: [&str; 20] = ["zero","one","two","three","four","five","six","seven","eight","nine","ten","eleven","twelve","thirteen","fourteen","fifteen","sixteen","seventeen","eighteen","nineteen"];
+    const TENS: [&str; 10] = ["","","twenty","thirty","forty","fifty","sixty","seventy","eighty","ninety"];
+    if n < 20 {
+        return UNITS[n as usize].to_string();
+    }
+    if n < 100 {
+        let t = (n / 10) as usize;
+        let u = (n % 10) as usize;
+        return if u == 0 { TENS[t].to_string() } else { format!("{} {}", TENS[t], UNITS[u]) };
+    }
+    let h = (n / 100) as usize;
+    let r = n % 100;
+    if r == 0 { format!("{} hundred", UNITS[h]) } else { format!("{} hundred {}", UNITS[h], under_thousand(r)) }
+}
+
+/// Integer in words ("" -> original), used for spoken money amounts.
+pub fn number_words(digits: &str) -> String {
+    let clean: String = digits.chars().filter(|c| c.is_ascii_digit()).collect();
+    let n: u128 = match clean.parse() { Ok(v) => v, Err(_) => return digits.to_string() };
+    if n == 0 { return "zero".to_string(); }
+    const SCALES: [&str; 5] = ["", "thousand", "million", "billion", "trillion"];
+    let mut parts: Vec<String> = Vec::new();
+    let mut v = n;
+    let mut idx = 0;
+    while v > 0 && idx < SCALES.len() {
+        let chunk = (v % 1000) as u64;
+        if chunk != 0 {
+            let w = under_thousand(chunk);
+            if SCALES[idx].is_empty() { parts.push(w) } else { parts.push(format!("{} {}", w, SCALES[idx])) }
+        }
+        v /= 1000;
+        idx += 1;
+    }
+    parts.reverse();
+    parts.join(" ")
+}
+
+/// Speech-boundary normalisation: money amounts ("5000 naira", "40,733 naira")
+/// and the digits a caller must hear one at a time ("account ending 3849") are
+/// written out in words so the TTS engine never reads a figure. Amounts that
+/// appear in tool text, model text and the worker-built confirmation all pass
+/// through `speakable`, so this is the single place that guarantees it.
+pub fn amounts_and_endings_in_words(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len() + 32);
+    let mut i = 0;
+    while i < chars.len() {
+        if !chars[i].is_ascii_digit() {
+            out.push(chars[i]);
+            i += 1;
+            continue;
+        }
+        let start = i;
+        let mut digits = String::new();
+        let mut j = i;
+        while j < chars.len() {
+            let c = chars[j];
+            if c.is_ascii_digit() {
+                digits.push(c);
+                j += 1;
+            } else if c == ',' && j + 1 < chars.len() && chars[j + 1].is_ascii_digit() {
+                j += 1;
+            } else {
+                break;
+            }
+        }
+        let rest: String = chars[j..].iter().collect();
+        let is_naira = rest.trim_start().to_lowercase().starts_with("naira");
+        let before: String = out.chars().rev().skip_while(|c| !c.is_alphabetic()).take_while(|c| c.is_alphabetic()).collect::<Vec<char>>().into_iter().rev().collect();
+        let prev_word = before.to_lowercase();
+        if is_naira {
+            out.push_str(&number_words(&digits));
+        } else if prev_word == "ending" || prev_word == "ends" {
+            out.push_str(&spell_each(&digits));
+        } else {
+            out.extend(chars[start..j].iter().copied());
+        }
+        i = j;
+    }
+    out
+}
+
 pub fn speakable(raw: &str) -> String {
     fn is_dash(c: char) -> bool {
         matches!(
@@ -185,7 +268,7 @@ pub fn speakable(raw: &str) -> String {
         }
     }
     let cleaned = cleaned.trim().trim_matches(',').trim().to_string();
-    spell_digits(&cleaned)
+    spell_digits(&amounts_and_endings_in_words(&cleaned))
 }
 
 pub fn normalize(s: &str) -> String {
@@ -801,14 +884,29 @@ mod spoken_tests {
     fn a_dash_is_never_read_as_minus() {
         assert_eq!(
             speakable("Using your account ending 9185 - 2000 naira of MTN airtime to 08131535013."),
-            "Using your account ending 9185, 2000 naira of MTN airtime to zero eight one three one five three five zero one three."
+            "Using your account ending nine one eight five, two thousand naira of MTN airtime to zero eight one three one five three five zero one three."
         );
-        assert_eq!(speakable("Got it — the number ends 013"), "Got it, the number ends 013");
+        assert_eq!(speakable("Got it — the number ends 013"), "Got it, the number ends zero one three");
         assert_eq!(
             speakable("0813-153-5013"),
             "zero eight one three one five three five zero one three"
         );
         assert_eq!(speakable("no dashes here"), "no dashes here");
+    }
+
+    #[test]
+    fn amounts_and_endings_are_spoken_in_words() {
+        assert_eq!(
+            speakable("for 5000 naira to Ada, account ending 3849."),
+            "for five thousand naira to Ada, account ending three eight four nine."
+        );
+        assert_eq!(
+            speakable("Your highest available balance is 40,733 naira."),
+            "Your highest available balance is forty thousand seven hundred thirty three naira."
+        );
+        assert_eq!(speakable("one hundred naira"), "one hundred naira");
+        assert_eq!(speakable("account ending 174"), "account ending one seven four");
+        assert_eq!(speakable("zero eight one six one five four zero six three eight"), "zero eight one six one five four zero six three eight");
     }
 
     #[test]
