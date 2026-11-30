@@ -78,7 +78,7 @@ class LagosReleaseTests(unittest.TestCase):
             updates['RVC_LAB_DEEPSEEK_API_KEY'] = deepseek_api_key if llm_provider == 'deepseek' else ''
             if llm_provider == 'deepseek':
                 updates.update({
-                    'RVC_LAB_DEEPSEEK_BASE_URL': 'https://api.deepseek.com',
+                    'RVC_LAB_DEEPSEEK_BASE_URL': 'https://api-ap-southeast-1.modelarts-maas.com/v2',
                     'RVC_LAB_DEEPSEEK_MODEL': 'deepseek-flash',
                     'RVC_LAB_DEEPSEEK_THINKING': 'false',
                     'RVC_LAB_DEEPSEEK_REASONING_EFFORT': 'high',
