@@ -105,7 +105,8 @@ jobs:
           REPLY_GRACE_MS: ${{ vars.RVC_LAB_REPLY_GRACE_MS || '0' }}
           REPLY_GRACE_AGENT_IDS: ${{ vars.RVC_LAB_REPLY_GRACE_AGENT_IDS || '' }}
           LLM_PROVIDER: ${{ vars.RVC_LAB_LLM_PROVIDER || 'qwen' }}
-          DEEPSEEK_MODEL: ${{ vars.RVC_LAB_DEEPSEEK_MODEL || 'deepseek-flash' }}
+          DEEPSEEK_MODEL: ${{ vars.RVC_LAB_DEEPSEEK_MODEL || 'deepseek-v4.1-flash-1017' }}
+          DEEPSEEK_BASE_URL: ${{ vars.RVC_LAB_DEEPSEEK_BASE_URL || 'https://api-ap-southeast-1.modelarts-maas.com/v2' }}
           DEEPSEEK_REASONING_EFFORT: ${{ vars.RVC_LAB_DEEPSEEK_REASONING_EFFORT || 'high' }}
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY || '' }}
         run: |
@@ -114,7 +115,7 @@ jobs:
           [[ "$REPLY_GRACE_AGENT_IDS" =~ ^[0-9a-fA-F,-]*$ ]] || { printf 'Invalid RVC_LAB_REPLY_GRACE_AGENT_IDS value\n' >&2; exit 1; }
           [[ "$LLM_PROVIDER" == qwen || "$LLM_PROVIDER" == deepseek ]] || { printf 'Invalid RVC_LAB_LLM_PROVIDER value\n' >&2; exit 1; }
           [[ "$DEEPSEEK_REASONING_EFFORT" == low || "$DEEPSEEK_REASONING_EFFORT" == high || "$DEEPSEEK_REASONING_EFFORT" == max ]] || { printf 'Invalid DeepSeek reasoning effort\n' >&2; exit 1; }
-          llm_args=(--llm-provider "$LLM_PROVIDER" --deepseek-model "$DEEPSEEK_MODEL" --deepseek-reasoning-effort "$DEEPSEEK_REASONING_EFFORT")
+          llm_args=(--llm-provider "$LLM_PROVIDER" --deepseek-model "$DEEPSEEK_MODEL" --deepseek-base-url "$DEEPSEEK_BASE_URL" --deepseek-reasoning-effort "$DEEPSEEK_REASONING_EFFORT")
           research_args=()
           case "$ENABLE_HAUSA_RESEARCH" in
             true) research_args+=(--enable-hausa-research) ;;

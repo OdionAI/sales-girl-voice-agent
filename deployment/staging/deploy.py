@@ -147,7 +147,8 @@ def inactivity_pilot_env(agent_ids=None):
 
 def deploy(release, revision, enable_hausa_research=False, reply_grace_ms='0',
            reply_grace_agent_ids='', llm_provider='qwen', deepseek_model='deepseek-flash',
-           deepseek_reasoning_effort='high', deepseek_api_key='', inactivity_pilot_agent_ids=None):
+           deepseek_reasoning_effort='high', deepseek_api_key='', inactivity_pilot_agent_ids=None,
+           deepseek_base_url='https://api-ap-southeast-1.modelarts-maas.com/v2'):
     if not re.fullmatch(r'[0-9a-f]{40}', revision):
         raise ValueError('Expected a full Git commit SHA')
     if (release.parent != RELEASE_ROOT
@@ -179,7 +180,7 @@ def deploy(release, revision, enable_hausa_research=False, reply_grace_ms='0',
         if not str(deepseek_api_key).strip():
             raise ValueError('DeepSeek API key is required when DeepSeek is selected')
         updates.update({
-            'RVC_LAB_DEEPSEEK_BASE_URL': 'https://api.deepseek.com',
+            'RVC_LAB_DEEPSEEK_BASE_URL': str(deepseek_base_url).strip() or 'https://api-ap-southeast-1.modelarts-maas.com/v2',
             'RVC_LAB_DEEPSEEK_MODEL': model,
             'RVC_LAB_DEEPSEEK_THINKING': 'false',
             'RVC_LAB_DEEPSEEK_REASONING_EFFORT': effort,
@@ -298,6 +299,7 @@ if __name__ == '__main__':
     parser.add_argument('--inactivity-pilot-agent-ids')
     parser.add_argument('--llm-provider', default='qwen')
     parser.add_argument('--deepseek-model', default='deepseek-flash')
+    parser.add_argument('--deepseek-base-url', default='https://api-ap-southeast-1.modelarts-maas.com/v2')
     parser.add_argument('--deepseek-reasoning-effort', default='high')
     parser.add_argument('--deepseek-api-key-stdin', action='store_true')
     args = parser.parse_args()
@@ -317,4 +319,5 @@ if __name__ == '__main__':
             deploy(args.release.resolve(), args.revision, args.enable_hausa_research,
                    args.reply_grace_ms, args.reply_grace_agent_ids, args.llm_provider,
                    args.deepseek_model, args.deepseek_reasoning_effort,
-                   deepseek_api_key, args.inactivity_pilot_agent_ids)
+                   deepseek_api_key, args.inactivity_pilot_agent_ids,
+                   deepseek_base_url=args.deepseek_base_url)
