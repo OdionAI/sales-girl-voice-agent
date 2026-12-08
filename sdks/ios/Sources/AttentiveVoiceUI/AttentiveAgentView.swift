@@ -123,8 +123,8 @@ public struct AttentiveAgentView: View {
                 }
             }
         }
-        .background(PasskeyWindowReader { [weak call] window in
-            call?.passkeyPresentationAnchor = { [weak window] in window }
+        .background(PasskeyWindowReader { [weak call] resolveWindow in
+            call?.passkeyPresentationAnchor = resolveWindow
         })
         .preferredColorScheme(appearance.colorScheme)
         .task { if call.configuration == nil { await load() } }
@@ -160,21 +160,35 @@ struct CallerCloseButton: View {
 }
 
 /// Obtains the presenting scene without exposing a window parameter to SDK-view customers.
-private struct PasskeyWindowReader: UIViewRepresentable {
-    let update: (UIWindow?) -> Void
-    func makeUIView(context: Context) -> WindowProbe { WindowProbe(update: update) }
-    func updateUIView(_ view: WindowProbe, context: Context) { view.update = update }
-    static func dismantleUIView(_ view: WindowProbe, coordinator: ()) { view.update(nil) }
+struct PasskeyWindowReader: UIViewRepresentable {
+    let install: (@escaping () -> UIWindow?) -> Void
+    func makeUIView(context: Context) -> WindowProbe { WindowProbe(install: install) }
+    func updateUIView(_ view: WindowProbe, context: Context) { view.install = install }
+    static func dismantleUIView(_ view: WindowProbe, coordinator: ()) { view.invalidate() }
 
     final class WindowProbe: UIView {
-        var update: (UIWindow?) -> Void
-        init(update: @escaping (UIWindow?) -> Void) {
-            self.update = update
+        var install: (@escaping () -> UIWindow?) -> Void
+        private var isValid = true
+
+        init(install: @escaping (@escaping () -> UIWindow?) -> Void) {
+            self.install = install
             super.init(frame: .zero)
             isUserInteractionEnabled = false
         }
+
         required init?(coder: NSCoder) { nil }
-        override func didMoveToWindow() { super.didMoveToWindow(); update(window) }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            // A probe leaving the hierarchy must not replace a newer probe's resolver.
+            guard isValid, window != nil else { return }
+            install { [weak self] in
+                guard let self, self.isValid else { return nil }
+                return self.window
+            }
+        }
+
+        func invalidate() { isValid = false }
     }
 }
 #endif
