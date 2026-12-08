@@ -1,4 +1,7 @@
 import Foundation
+#if os(iOS)
+import UIKit
+#endif
 #if canImport(os)
 import os
 #endif
@@ -51,6 +54,41 @@ final class PasskeyDiagnostics {
         #endif
         sink?(entry)
     }
+
+    #if os(iOS)
+    // Local console only. The wire diagnostics keep their existing allowlist.
+    func recordPresentationContext(hasProvider: Bool, window: UIWindow?) {
+        guard enabled else { return }
+        let application = UIApplication.shared
+        let scenes = application.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let active = scenes.filter { $0.activationState == .foregroundActive }.count
+        let inactive = scenes.filter { $0.activationState == .foregroundInactive }.count
+        let background = scenes.filter { $0.activationState == .background }.count
+        let unattached = scenes.filter { $0.activationState == .unattached }.count
+        let activeKeyWindows = scenes.filter { $0.activationState == .foregroundActive }
+            .flatMap { $0.windows.filter(\.isKeyWindow) }
+        // A key window can help explain a missing result in the device console.
+        let candidate = activeKeyWindows.count == 1 ? activeKeyWindows.first : nil
+        var presenter = (window ?? candidate)?.rootViewController
+        while let presented = presenter?.presentedViewController { presenter = presented }
+        let fields = [
+            "provider_set=\(hasProvider)",
+            "anchor_present=\(window != nil)",
+            "app_state=\(application.applicationState.rawValue)",
+            "anchor_scene=\(window?.windowScene?.activationState.rawValue.description ?? "none")",
+            "anchor_visible=\(window.map { !$0.isHidden } ?? false)",
+            "anchor_key=\(window?.isKeyWindow ?? false)",
+            "active_scenes=\(active)",
+            "inactive_scenes=\(inactive)",
+            "background_scenes=\(background)",
+            "unattached_scenes=\(unattached)",
+            "active_key_windows=\(activeKeyWindows.count)",
+            "presenter_source=\(window != nil ? "anchor" : candidate != nil ? "unique_active_key_window" : "none")",
+            "presenter_type=\(presenter.map { String(describing: type(of: $0)) } ?? "none")",
+        ]
+        logger.notice("passkey presentation_context \(fields.joined(separator: " "), privacy: .public)")
+    }
+    #endif
 
     var failureMetadata: [String: JSONValue] {
         guard enabled, let lastFailure else { return [:] }
