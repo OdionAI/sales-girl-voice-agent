@@ -60,7 +60,13 @@ public final class AttentiveCall: ObservableObject {
             authorizer = passkeyAuthorizerOverride
         } else {
             #if os(iOS)
-            authorizer = NativePasskeyAuthorizer(diagnostics: passkeyDiagnostics) { [weak self] in self?.passkeyPresentationAnchor?() }
+            authorizer = NativePasskeyAuthorizer(diagnostics: passkeyDiagnostics) { [weak self] in
+                guard let self else { return nil }
+                let resolveWindow = self.passkeyPresentationAnchor
+                let window = resolveWindow?()
+                self.passkeyDiagnostics.recordPresentationContext(hasProvider: resolveWindow != nil, window: window)
+                return window
+            }
             #else
             authorizer = UnavailablePasskeyAuthorizer()
             #endif

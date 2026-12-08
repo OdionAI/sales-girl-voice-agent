@@ -2,12 +2,50 @@ import Combine
 import XCTest
 #if os(iOS)
 import SwiftUI
+import UIKit
 #endif
 @testable import AttentiveVoice
 @testable import AttentiveVoiceUI
 
 final class CallerControlsTests: XCTestCase {
     #if os(iOS)
+    @MainActor
+    func testOldPasskeyProbeCannotClearReplacementAnchor() {
+        var resolveWindow: (() -> UIWindow?)?
+        let reader = PasskeyWindowReader { resolveWindow = $0 }
+        let oldWindow = UIWindow()
+        let newWindow = UIWindow()
+        let oldProbe = PasskeyWindowReader.WindowProbe(install: reader.install)
+        let newProbe = PasskeyWindowReader.WindowProbe(install: reader.install)
+
+        oldWindow.addSubview(oldProbe)
+        XCTAssertTrue(resolveWindow?() === oldWindow)
+
+        newWindow.addSubview(newProbe)
+        XCTAssertTrue(resolveWindow?() === newWindow)
+
+        PasskeyWindowReader.dismantleUIView(oldProbe, coordinator: ())
+        oldProbe.removeFromSuperview()
+        XCTAssertTrue(resolveWindow?() === newWindow)
+
+        newProbe.removeFromSuperview()
+        XCTAssertNil(resolveWindow?())
+    }
+
+    @MainActor
+    func testDismantledPasskeyProbeStopsResolvingBeforeItsViewDetaches() {
+        var resolveWindow: (() -> UIWindow?)?
+        let probe = PasskeyWindowReader.WindowProbe { resolveWindow = $0 }
+        let window = UIWindow()
+
+        window.addSubview(probe)
+        XCTAssertTrue(resolveWindow?() === window)
+
+        PasskeyWindowReader.dismantleUIView(probe, coordinator: ())
+        XCTAssertNotNil(probe.window)
+        XCTAssertNil(resolveWindow?())
+    }
+
     @available(iOS 17, *)
     @MainActor
     func testVoicePreferencesCompileForEverySuppliedCallerInitializer() {
