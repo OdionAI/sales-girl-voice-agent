@@ -1,4 +1,5 @@
 #if os(iOS)
+import os
 import SwiftUI
 import WebKit
 
@@ -10,15 +11,15 @@ struct ReferenceAnimatedAvatar: View {
     let connected: Bool
     let energy: Float
     let reduceMotion: Bool
-    let sceneActive: Bool
     @Binding var ready: Bool
     @State private var visible = false
+    @State private var windowActive = false
     @State private var rendererFailed = false
 
     var body: some View {
         let state = ReferenceShaderState(theme: theme, speaking: speaking, connected: connected,
                                          energy: energy, reduceMotion: reduceMotion,
-                                         sceneActive: sceneActive, visible: visible)
+                                         sceneActive: windowActive, visible: visible)
         ZStack {
             if !ready { ProgressView().tint(CallerTheme.muted) }
             if rendererFailed {
@@ -32,11 +33,11 @@ struct ReferenceAnimatedAvatar: View {
             ReferenceShaderView(state: state, onReady: { available in
                 rendererFailed = !available
                 ready = true
-            })
+            }, onWindowActivity: { windowActive = $0 })
                 .opacity(ready && !rendererFailed ? 1 : 0)
         }
             .onAppear { visible = true }
-            .onDisappear { visible = false; ready = false; rendererFailed = false }
+            .onDisappear { visible = false }
             .task {
                 try? await Task.sleep(for: .seconds(15))
                 guard !Task.isCancelled, !ready else { return }
@@ -49,6 +50,7 @@ struct ReferenceAnimatedAvatar: View {
 struct ReferenceShaderView: UIViewRepresentable {
     let state: ReferenceShaderState
     let onReady: (Bool) -> Void
+    var onWindowActivity: (Bool) -> Void = { _ in }
 
     func makeCoordinator() -> Coordinator { Coordinator(onReady: onReady) }
 
@@ -61,8 +63,14 @@ struct ReferenceShaderView: UIViewRepresentable {
         } else {
             DispatchQueue.main.async { context.coordinator.reportReady(false) }
         }
-        let view = WKWebView(frame: .zero, configuration: configuration)
-        view.navigationDelegate = context.coordinator
+        let view = ShaderWebView(configuration: configuration)
+        let coordinator = context.coordinator
+        view.onActivity = { [weak view, weak coordinator] active in
+            coordinator?.onWindowActivity(active)
+            if active, let view { coordinator?.recoverRenderer(in: view) }
+        }
+        coordinator.onWindowActivity = onWindowActivity
+        view.navigationDelegate = coordinator
         view.isOpaque = false
         view.backgroundColor = .clear
         view.scrollView.backgroundColor = .clear
@@ -75,6 +83,7 @@ struct ReferenceShaderView: UIViewRepresentable {
 
     func updateUIView(_ view: WKWebView, context: Context) {
         context.coordinator.onReady = onReady
+        context.coordinator.onWindowActivity = onWindowActivity
         context.coordinator.apply(state, to: view)
     }
 
@@ -82,6 +91,7 @@ struct ReferenceShaderView: UIViewRepresentable {
         view.evaluateJavaScript("window.attentivePause && window.attentivePause()", completionHandler: nil)
         view.stopLoading()
         view.navigationDelegate = nil
+        (view as? ShaderWebView)?.onActivity = nil
     }
 
     static let document = """
@@ -118,9 +128,15 @@ struct ReferenceShaderView: UIViewRepresentable {
           if (circle.getAttribute('texture') !== state.texture) circle.setAttribute('texture', state.texture);
           if (circle.getAttribute('mode') !== state.mode) circle.setAttribute('mode', state.mode);
           circle.intensity = state.intensity;
-          if (wasPaused !== circle.nativePaused && circle.motion && typeof circle.update === 'function') circle.update();
-          return { rendered: !!(circle.gl && circle.program && circle.canvas && circle.canvas.style.visibility === 'visible'),
-                   mode: state.mode, intensity: state.intensity, paused: state.paused };
+          const rendered = !!(circle.gl && !circle.gl.isContextLost() && circle.program && circle.canvas &&
+                               circle.canvas.style.visibility === 'visible');
+          const shouldAnimate = rendered && circle.visible && !document.hidden && !circle.motion?.matches && !circle.nativePaused;
+          if (rendered && circle.motion && (wasPaused !== circle.nativePaused || !!circle.frame !== shouldAnimate)) {
+            circle.update();
+          }
+          return { rendered, mode: state.mode, intensity: state.intensity, paused: state.paused,
+                   visible: !!circle.visible, documentHidden: document.hidden, reducedMotion: !!circle.motion?.matches,
+                   frameScheduled: !!circle.frame, elapsed: rendered ? circle.elapsed : 0 };
         };
         window.attentivePause = function() {
           const circle = document.getElementById('avatar');
@@ -132,49 +148,94 @@ struct ReferenceShaderView: UIViewRepresentable {
     final class Coordinator: NSObject, WKNavigationDelegate {
         var pending: ReferenceShaderState?
         var onReady: (Bool) -> Void
-        private var ready = false
-        private var reportedReady = false
+        var onWindowActivity: (Bool) -> Void = { _ in }
+        private var documentLoaded = false
+        private var lastAvailability: Bool?
         private var lastSent: ReferenceShaderState?
+        private var applying = false
+        private var loadGeneration = 0
+        private var processTerminated = false
+        private var didReload = false
+        private var lastReport: String?
+        private let logger = Logger(subsystem: "ai.odion.attentive", category: "Animation")
 
         init(onReady: @escaping (Bool) -> Void) { self.onReady = onReady }
 
         func reportReady(_ available: Bool) {
-            guard !reportedReady else { return }
-            reportedReady = true
+            guard lastAvailability != available else { return }
+            lastAvailability = available
             onReady(available)
         }
 
         func apply(_ state: ReferenceShaderState, to view: WKWebView) {
             pending = state
-            guard ready, state != lastSent, let encoded = try? JSONEncoder().encode(state),
+            guard documentLoaded, !applying, state != lastSent, let encoded = try? JSONEncoder().encode(state),
                   let json = String(data: encoded, encoding: .utf8) else { return }
             lastSent = state
+            applying = true
+            let generation = loadGeneration
             let script = "window.attentiveSetAnimation && window.attentiveSetAnimation(\(json))"
-            view.evaluateJavaScript(script) { [weak self] value, _ in
-                self?.reportReady(value is [String: Any])
+            view.evaluateJavaScript(script) { [weak self, weak view] value, error in
+                guard let self, self.loadGeneration == generation else { return }
+                self.applying = false
+                let info = value as? [String: Any] ?? [:]
+                let rendered = (info["rendered"] as? Bool) == true
+                self.reportReady(rendered)
+                self.reportDiagnostics(info, state: state, error: error)
                 #if DEBUG
-                let info = value as? [String: Any] ?? ["rendered": false]
                 NotificationCenter.default.post(name: Notification.Name("AttentiveVoiceUI.ReferenceShaderStatus"),
-                                                object: nil, userInfo: info)
+                                                object: nil, userInfo: info.merging(["rendered": rendered]) { _, new in new })
                 #endif
+                if let view, let pending = self.pending, pending != state { self.apply(pending, to: view) }
             }
         }
 
+        private func reportDiagnostics(_ info: [String: Any], state: ReferenceShaderState, error: Error?) {
+            let flags = ["rendered", "visible", "documentHidden", "reducedMotion", "frameScheduled"]
+                .map { key in "\(key)=\(info[key] as? Bool == true)" }
+            let code = error.map { String(($0 as NSError).code) } ?? "none"
+            let report = (flags + ["nativePaused=\(state.paused)", "windowActive=\(state.sceneActive)",
+                                   "nativeReduceMotion=\(state.reduceMotion)", "viewVisible=\(state.visible)",
+                                   "speaking=\(state.mode == "talking")", "bridgeError=\(code)"]).joined(separator: " ")
+            guard report != lastReport else { return }
+            lastReport = report
+            let elapsed = info["elapsed"] as? Double ?? 0
+            logger.debug("orb \(report, privacy: .public) elapsed=\(elapsed, format: .fixed(precision: 0))")
+        }
+
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            ready = true
+            documentLoaded = true
             if let pending { apply(pending, to: webView) }
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            logger.debug("orb navigation failed code=\((error as NSError).code)")
             reportReady(false)
         }
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            logger.debug("orb navigation failed code=\((error as NSError).code)")
             reportReady(false)
         }
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-            onReady(false)
+            logger.debug("orb content process terminated")
+            loadGeneration += 1
+            documentLoaded = false
+            applying = false
+            lastSent = nil
+            processTerminated = true
+            reportReady(false)
+            if (webView as? ShaderWebView)?.windowActive == true { recoverRenderer(in: webView) }
+        }
+
+        func recoverRenderer(in webView: WKWebView) {
+            guard processTerminated, !didReload else { return }
+            processTerminated = false
+            didReload = true
+            lastReport = nil
+            logger.debug("orb reloading content after process termination")
+            webView.loadHTMLString(ReferenceShaderView.document, baseURL: nil)
         }
 
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
@@ -183,4 +244,64 @@ struct ReferenceShaderView: UIViewRepresentable {
         }
     }
 }
+
+// The embedded renderer follows the window it is attached to. SwiftUI's scene
+// environment can differ from that window's lifecycle in a UIKit host.
+private final class ShaderWebView: WKWebView {
+    var onActivity: ((Bool) -> Void)?
+    private(set) var windowActive = false
+
+    init(configuration: WKWebViewConfiguration) {
+        super.init(frame: .zero, configuration: configuration)
+        let center = NotificationCenter.default
+        for name in [UIScene.didActivateNotification, UIScene.willDeactivateNotification,
+                     UIApplication.didBecomeActiveNotification, UIApplication.willResignActiveNotification,
+                     UIWindow.didBecomeVisibleNotification, UIWindow.didBecomeHiddenNotification] {
+            center.addObserver(self, selector: #selector(activityChanged(_:)), name: name, object: nil)
+        }
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        updateWindowActivity()
+    }
+
+    private func updateWindowActivity() {
+        let active = window.map { window in
+            let foreground = window.windowScene.map { $0.activationState == .foregroundActive }
+                ?? (UIApplication.shared.applicationState == .active)
+            return foreground && !window.isHidden
+        } ?? false
+        setActivity(active)
+    }
+
+    @objc private func activityChanged(_ notification: Notification) {
+        guard let window else { setActivity(false); return }
+        if let changedWindow = notification.object as? UIWindow {
+            if changedWindow === window { updateWindowActivity() }
+            return
+        }
+        guard !window.isHidden else { setActivity(false); return }
+        if let scene = window.windowScene {
+            guard (notification.object as? UIScene) === scene else { return }
+            setActivity(notification.name == UIScene.didActivateNotification)
+        } else {
+            guard notification.name == UIApplication.didBecomeActiveNotification ||
+                    notification.name == UIApplication.willResignActiveNotification else { return }
+            setActivity(notification.name == UIApplication.didBecomeActiveNotification)
+        }
+    }
+
+    private func setActivity(_ active: Bool) {
+        guard windowActive != active else { return }
+        windowActive = active
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.windowActive == active else { return }
+            self.onActivity?(active)
+        }
+    }
+}
+
 #endif
