@@ -84,7 +84,7 @@ struct CallerAvatar: View {
             if image == nil, let animated = AnimatedAgentTheme(key: themeKey) {
                 ReferenceAnimatedAvatar(theme: animated, speaking: speaking, connected: connected,
                                         energy: audioLevel.energy, reduceMotion: reduceMotion,
-                                        sceneActive: scenePhase == .active, ready: $animationReady)
+                                        ready: $animationReady)
             } else {
                 Group {
                     if let image {

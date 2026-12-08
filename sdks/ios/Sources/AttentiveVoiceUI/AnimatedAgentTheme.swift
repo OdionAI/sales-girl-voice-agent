@@ -46,11 +46,19 @@ struct ReferenceShaderState: Equatable, Encodable {
     let mode: String
     let intensity: Double
     let paused: Bool
+    let reduceMotion: Bool
+    let sceneActive: Bool
+    let visible: Bool
+
+    private enum CodingKeys: String, CodingKey { case colors, texture, mode, intensity, paused }
 
     init(theme: AnimatedAgentTheme, speaking: Bool, connected: Bool, energy: Float,
          reduceMotion: Bool, sceneActive: Bool, visible: Bool) {
         colors = theme.palette.map { String(format: "#%06x", $0) }
         texture = theme.texture.rawValue
+        self.reduceMotion = reduceMotion
+        self.sceneActive = sceneActive
+        self.visible = visible
         paused = reduceMotion || !sceneActive || !visible
         intensity = AnimatedAgentTheme.speechIntensity(speaking: speaking && connected && visible,
                                                        energy: energy, reduceMotion: reduceMotion,
