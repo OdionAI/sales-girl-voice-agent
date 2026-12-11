@@ -5,7 +5,6 @@ import asyncio
 import json
 import logging
 import os
-import time
 from typing import Any
 
 import httpx
@@ -24,7 +23,7 @@ class WemaPasskeyBridge:
         self.ctx, self.session, self.userdata = ctx, session, userdata
         self.execute_tool = execute_tool
         self.operations: dict[str, str] = {}
-        self.last_ack = 0.0
+        self.request_acknowledged = False
         self.progress: asyncio.Task | None = None
         self.tasks: set[asyncio.Task] = set()
         self.closed = False
@@ -89,10 +88,21 @@ class WemaPasskeyBridge:
                 headers[header] = value
         if path == "/v1/tools/wema_execute_prepared":
             headers["X-Wema-Confirmed-Operation"] = str(body["operation_id"])
-        async with httpx.AsyncClient(timeout=40, follow_redirects=False) as client:
-            response = await client.post(base + path, json=body, headers=headers)
-            response.raise_for_status()
-            reply = response.json()
+        executing = path == "/v1/tools/wema_execute_prepared"
+        if executing:
+            await self.say("Thanks, I've received your approval. I'm checking the bank's response now.")
+            async def bank_wait():
+                await asyncio.sleep(7)
+                await self.say("I'm still waiting for the bank's response.")
+            self.progress = asyncio.create_task(bank_wait())
+        try:
+            async with httpx.AsyncClient(timeout=40, follow_redirects=False) as client:
+                response = await client.post(base + path, json=body, headers=headers)
+                response.raise_for_status()
+                reply = response.json()
+        finally:
+            if executing:
+                self.stop_progress()
         logger.info("[PASSKEY] connector path=%s status=%s", path, reply.get("status"))
         return reply
 
@@ -110,8 +120,8 @@ class WemaPasskeyBridge:
             return
         self.stop_progress()
         if (name == "wema_execute_prepared" or name.startswith("wema_prepare_")) and not self.flow.awaiting():
-            if time.monotonic() - self.last_ack >= 6:
-                self.last_ack = time.monotonic()
+            if not self.request_acknowledged:
+                self.request_acknowledged = True
                 await self.say("Alright, let me work on that now.")
                 logger.info("[PROGRESS] purchase acknowledgement spoken")
         async def delayed():
@@ -132,6 +142,8 @@ class WemaPasskeyBridge:
             if operation:
                 self.operations[operation] = "airtime" if "airtime" in name else "transfer"
         if name != "wema_execute_prepared" or payload.get("reason") != "passkey_required":
+            if reply.get("status") in {"failed", "blocked"}:
+                self.request_acknowledged = False
             return reply
         operation = operation or str(args.get("operation_id") or "")
         workflow = self.operations.get(operation)
@@ -145,6 +157,7 @@ class WemaPasskeyBridge:
         return result
 
     async def outcome(self, text: str, data: dict) -> None:
+        self.request_acknowledged = False
         logger.info("[PASSKEY] outcome status=%s", data.get("status"))
         await self.say(text)
 
