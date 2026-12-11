@@ -79,8 +79,10 @@ def main():
     dest.write_text(patched)
     os.chmod(dest, 0o600)
     tag = 'attentive/wema-voice:' + options.revision[:12]
+    base_tag = 'attentive/wema-base:' + old['Image'].split(':')[-1][:16]
+    run('docker', 'tag', old['Image'], base_tag)
     subprocess.run(['docker', 'build', '-f', str(release/'deployment/wema/Dockerfile'),
-        '--build-arg', 'BASE_IMAGE='+old['Image'], '--build-arg', 'REVISION='+options.revision,
+        '--build-arg', 'BASE_IMAGE='+base_tag, '--build-arg', 'REVISION='+options.revision,
         '-t', tag, str(release)], check=True)
     run('docker', 'run', '--rm', '--network', 'none', '--entrypoint', 'python', tag,
         '-c', 'import agent.wema_passkey_bridge; import py_compile; py_compile.compile("/app/agent/dynamic_tools.py",doraise=True)')
