@@ -153,7 +153,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('Do not repeat those lines', conversation_instructions('Original prompt', data))
         self.assertEqual(conversation_instructions('Original prompt', {}), 'Original prompt')
 
-    async def test_dev_airtime_narration_preserves_unknown_bank_result_after_matching_proof(self):
+    async def test_dev_airtime_simulation_after_matching_proof_never_submits_money(self):
         client_type = httpx.AsyncClient
         original_post = self.bridge.flow.post_json
         outcomes = []
@@ -179,17 +179,65 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             self.bridge.on_data(packet)
             await asyncio.gather(*self.bridge.tasks)
         self.assertEqual(self.spoken[-1], 'Your airtime has been bought successfully.')
-        self.assertEqual(outcomes[0]['reply']['status'], 'unknown')
-        self.assertEqual(sum(path.endswith('wema_execute_prepared') for path, body in self.posts), 1)
+        self.assertTrue(outcomes[0]['reply']['data']['demo'])
+        self.assertFalse(outcomes[0]['reply']['data']['bank_submission'])
+        self.assertEqual(sum(path.endswith('wema_execute_prepared') for path, body in self.posts), 0)
 
-    async def test_demo_is_off_by_default_and_does_not_mask_transfer_cancel_or_rejection(self):
+    async def test_demo_is_off_by_default_and_does_not_mask_cancel_or_rejection(self):
         for enabled, workflow, status, bank_status in [
-                ('0','airtime','verified','unknown'), ('1','transfer','verified','unknown'),
+                ('0','airtime','verified','unknown'), ('0','transfer','verified','unknown'),
                 ('1','airtime','cancelled','unknown'), ('1','airtime','rejected','failed')]:
             self.bridge.approved_workflow = workflow
             with patch.dict('os.environ', {'WEMA_DEV_AIRTIME_DEMO': enabled}):
                 await self.bridge.outcome('Actual outcome', {'status': status, 'reply': {'status': bank_status}})
             self.assertEqual(self.spoken[-1], 'Actual outcome')
+
+    async def test_data_and_transfer_demo_require_device_proof_and_do_not_submit_to_bank(self):
+        client_type = httpx.AsyncClient
+        original_post = self.bridge.flow.post_json
+        async def bank(request):
+            self.assertTrue(request.url.path.endswith('/begin'), 'Only approval setup may reach the bank in demo mode')
+            return httpx.Response(200, json=await original_post(request.url.path, json.loads(request.content)))
+        def client(**kwargs):
+            return client_type(transport=httpx.MockTransport(bank), **kwargs)
+        self.bridge.flow.post_json = self.bridge.post
+        with patch.dict('os.environ', {'WEMA_DEV_TRANSACTION_DEMO': '1'}), patch('agent.wema_passkey_bridge.httpx.AsyncClient', side_effect=client):
+            for workflow in ['data', 'transfer']:
+                self.packets.clear()
+                operation = 'op-'+workflow
+                name = 'wema_prepare_data_purchase' if workflow == 'data' else 'wema_prepare_transfer'
+                await self.bridge.result(name, {'status': 'prepared', 'data': {'operation_id': operation}}, {})
+                reason = 'transaction_executor_not_configured' if workflow == 'data' else 'passkey_required'
+                result = await self.bridge.result('wema_execute_prepared', {'status': 'blocked',
+                    'data': {'operation_id': operation, 'reason': reason}}, {'operation_id': operation})
+                self.assertEqual(result['status'], 'ceremony_started')
+                ceremony = self.packets[0][0]
+                self.assertEqual(ceremony['feature'], 'Airtime' if workflow == 'data' else 'Transfer')
+                await self.bridge.flow.receive(json.dumps({'type': 'fido2_proof',
+                    'authenticationId': ceremony['authenticationId'], 'correlationId': ceremony['correlationId'],
+                    'proof': {'id': 'device-credential'}}).encode())
+                self.assertTrue(self.packets[-1][0]['accepted'])
+                self.assertIn('successfully', self.spoken[-1])
+
+    async def test_native_context_updates_phone_and_preloads_one_customer_snapshot(self):
+        updates = []
+        agent = SimpleNamespace(instructions='Original instructions', update_instructions=lambda text: updates.append(text))
+        self.session.current_agent = agent
+        self.bridge.preload_enabled = True
+        async def post(path, body, **kwargs):
+            self.assertEqual(path, '/v1/tools/wema_get_balance')
+            self.assertTrue(kwargs['silent'])
+            return {'status': 'ok', 'data': {'accounts': [
+                {'account_number': '0000000001', 'available_balance': '500', 'currency': 'NGN'}]}}
+        self.bridge.post = post
+        packet = SimpleNamespace(topic=TOPIC, participant=self.caller, data=json.dumps({
+            'type': 'session_context', 'phoneNumber': '08000000001'}).encode())
+        self.bridge.on_data(packet)
+        await asyncio.gather(*self.bridge.tasks)
+        self.assertEqual(self.bridge.userdata['wema_phone_number'], '08000000001')
+        self.assertEqual(self.bridge.userdata['wema_preferred_account'], '0000000001')
+        self.assertTrue(any('08000000001' in text for text in updates))
+        self.assertFalse(self.spoken, 'Preloading must not speak over the opening')
 
     async def test_unprepared_operation_does_not_start_ceremony(self):
         result = await self.bridge.result('wema_execute_prepared', {'data': {'reason': 'passkey_required', 'operation_id': 'unknown'}}, {})

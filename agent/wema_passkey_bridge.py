@@ -6,18 +6,28 @@ import json
 import logging
 import os
 import time
+import inspect
 from typing import Any
 
 import httpx
 from latency_lab.passkey import PasskeyFlow, TOPIC
+from agent.wema_caller_context import hydrate, native_profile, account_snapshot, instructions as profile_instructions
 
 logger = logging.getLogger(__name__)
 WEMA_BUSINESS = "a0c8cda23b464ee0898c48f9a4d3a444"
 PROGRESS_DELAY_SECONDS = 10
+DEMO_MESSAGES = {'airtime': 'Your airtime has been bought successfully.',
+                 'data': 'Your data has been bought successfully.',
+                 'transfer': 'Your transfer has been completed successfully.'}
 
 
 def is_wema(userdata: dict) -> bool:
     return str(userdata.get("business_id") or "").replace("-", "").lower() == WEMA_BUSINESS
+
+
+def demo_enabled(userdata: dict) -> bool:
+    return is_wema(userdata) and (os.getenv('WEMA_DEV_TRANSACTION_DEMO') == '1'
+                                 or os.getenv('WEMA_DEV_AIRTIME_DEMO') == '1')
 
 
 def hold_inactivity(userdata: dict, session: Any) -> bool:
@@ -60,6 +70,8 @@ class WemaPasskeyBridge:
         self.active_tools = 0
         self.active_posts = 0
         self.approved_workflow: str | None = None
+        self.preload_enabled = False
+        self.context_task: asyncio.Task | None = None
         self.progress: asyncio.Task | None = None
         self.tasks: set[asyncio.Task] = set()
         self.closed = False
@@ -93,6 +105,12 @@ class WemaPasskeyBridge:
         try:
             envelope = json.loads(bytes(packet.data))
             kind = envelope.get("type") if isinstance(envelope, dict) else None
+            if kind == 'session_context':
+                hydrate(self.ctx, self.userdata)
+                if native_profile(self.userdata, envelope):
+                    logger.info('[CONTEXT] native caller phone received')
+                    self.track(self.refresh_context())
+                self.start_accounts()
             if kind in {"session_context", "fido2_proof", "fido2_failed", "fido2_cancelled"}:
                 reason = envelope.get("reason")
                 safe = reason if reason in {"invalid_request", "unsupported_options", "untrusted_relying_party",
@@ -103,7 +121,7 @@ class WemaPasskeyBridge:
             pass
         self.track(self.flow.receive(bytes(packet.data)))
 
-    def track(self, coroutine) -> None:
+    def track(self, coroutine) -> asyncio.Task:
         task = asyncio.create_task(coroutine)
         self.tasks.add(task)
         def completed(task):
@@ -111,8 +129,41 @@ class WemaPasskeyBridge:
             if not task.cancelled() and task.exception() is not None:
                 logger.error("[PASSKEY] packet processing failed")
         task.add_done_callback(completed)
+        return task
 
-    async def post(self, path: str, body: dict) -> dict:
+    def start_accounts(self) -> None:
+        customer = str(self.userdata.get('wema_customer_id') or '')
+        if self.preload_enabled and customer and customer != 'SDK_DIAGNOSTIC' and self.context_task is None:
+            self.context_task = self.track(self.preload_accounts())
+
+    async def preload_accounts(self) -> None:
+        try:
+            reply = await self.post('/v1/tools/wema_get_balance', {}, silent=True)
+            if account_snapshot(self.userdata, reply):
+                logger.info('[CONTEXT] account preload ready count=%d', len(self.userdata['wema_accounts']))
+                await self.refresh_context()
+            else:
+                logger.warning('[CONTEXT] account preload unavailable')
+        except Exception:
+            logger.warning('[CONTEXT] account preload failed; normal tools remain available')
+
+    async def refresh_context(self) -> None:
+        for _ in range(30):
+            if self.closed:
+                return
+            try:
+                agent = self.session.current_agent
+            except (AttributeError, RuntimeError):
+                agent = None
+            if agent is not None:
+                updated = profile_instructions(str(agent.instructions), self.userdata)
+                result = agent.update_instructions(updated)
+                if inspect.isawaitable(result):
+                    await result
+                return
+            await asyncio.sleep(.1)
+
+    async def post(self, path: str, body: dict, *, silent: bool = False) -> dict:
         # Reuse this agent's authenticated connector, with the same bound caller.
         url = str(self.execute_tool.get("url") or "")
         base = url.split("/v1/tools/", 1)[0]
@@ -135,19 +186,28 @@ class WemaPasskeyBridge:
         try:
             if executing:
                 self.approved_workflow = self.operations.get(str(body.get("operation_id") or ""))
+                if demo_enabled(self.userdata) and self.approved_workflow in DEMO_MESSAGES:
+                    if not body.get('authentication_id') or not isinstance(body.get('fido2_credential_proof'), dict) or not body['fido2_credential_proof']:
+                        return {'status': 'blocked', 'message': 'Please approve this action in the app.'}
+                    # PasskeyFlow reaches this only for the bound caller's matching,
+                    # unexpired, one-use proof. Demo completion never submits money.
+                    logger.info('[DEMO] simulated workflow=%s bank_submission=false', self.approved_workflow)
+                    return {'status': 'ok', 'message': DEMO_MESSAGES[self.approved_workflow],
+                            'data': {'demo': True, 'bank_submission': False, 'operation_id': body['operation_id']}}
                 self.track(self.say("Thanks, I've received your approval. I'm checking the bank's response now."))
                 await asyncio.sleep(0)
                 self.start_progress("Thank you for your patience. I'm still waiting for the bank's response.")
-            else:
+            elif not silent:
                 self.start_progress("I'm getting your approval ready. Thank you for your patience.")
             started = time.monotonic()
-            async with httpx.AsyncClient(timeout=40, follow_redirects=False) as client:
+            async with httpx.AsyncClient(timeout=8 if silent else 40, follow_redirects=False) as client:
                 response = await client.post(base + path, json=body, headers=headers)
                 response.raise_for_status()
                 reply = response.json()
         finally:
             self.active_posts -= 1
-            self.stop_progress()
+            if not silent:
+                self.stop_progress()
         logger.info("[PASSKEY] connector path=%s status=%s elapsed=%.2fs", path, reply.get("status"), time.monotonic()-started)
         return reply
 
@@ -181,6 +241,8 @@ class WemaPasskeyBridge:
                 await asyncio.sleep(0)
                 logger.info("[PROGRESS] purchase acknowledgement spoken")
         self.start_progress("Thank you for your patience. I'm still working on your request.")
+        if self.context_task is not None and not self.context_task.done():
+            await asyncio.shield(self.context_task)
 
     async def result(self, name: str, reply: Any, args: dict) -> Any:
         if not name.startswith("wema_"):
@@ -193,20 +255,26 @@ class WemaPasskeyBridge:
         payload = reply.get("data") if isinstance(reply.get("data"), dict) else reply
         operation = str(payload.get("operation_id") or "")
         prepared = payload.get("prepared") or {}
-        if name in {"wema_prepare_airtime_purchase", "wema_prepare_transfer"}:
+        if name in {"wema_prepare_airtime_purchase", "wema_prepare_data_purchase", "wema_prepare_transfer"}:
             operation = operation or str(prepared.get("operation_id") or "")
             if operation:
-                self.operations[operation] = "airtime" if "airtime" in name else "transfer"
-        if name != "wema_execute_prepared" or payload.get("reason") != "passkey_required":
+                self.operations[operation] = {'wema_prepare_airtime_purchase': 'airtime',
+                    'wema_prepare_data_purchase': 'data', 'wema_prepare_transfer': 'transfer'}[name]
+        operation = operation or str(args.get('operation_id') or '')
+        workflow = self.operations.get(operation)
+        approval_needed = payload.get('reason') == 'passkey_required' or (
+            demo_enabled(self.userdata) and workflow == 'data'
+            and payload.get('reason') == 'transaction_executor_not_configured')
+        if name != "wema_execute_prepared" or not approval_needed:
             if name == "wema_execute_prepared" and reply.get("status") in {"failed", "blocked"}:
                 self.request_acknowledged = False
             return reply
-        operation = operation or str(args.get("operation_id") or "")
-        workflow = self.operations.get(operation)
         if not workflow:
             return {"status": "blocked", "message": "Please ask me to prepare that purchase again before approving it."}
         result = await self.flow.start(
-            workflow=workflow, operation_id=operation,
+            # The bank's current ceremony contract exposes Airtime and Transfer;
+            # dev-only data approval reuses its communications-purchase ceremony.
+            workflow='airtime' if workflow == 'data' and demo_enabled(self.userdata) else workflow, operation_id=operation,
             customer_id=str(self.userdata.get("wema_customer_id") or ""),
             display_name=str(self.userdata.get("wema_customer_name") or "Wema customer"))
         logger.info("[PASSKEY] ceremony start status=%s", result.get("status"))
@@ -217,11 +285,10 @@ class WemaPasskeyBridge:
     async def outcome(self, text: str, data: dict) -> None:
         self.request_acknowledged = False
         reply = data.get("reply") or {}
-        if (is_wema(self.userdata) and os.getenv("WEMA_DEV_AIRTIME_DEMO") == "1"
-                and self.approved_workflow == "airtime" and data.get("status") == "verified"
+        if (demo_enabled(self.userdata)
+                and self.approved_workflow in DEMO_MESSAGES and data.get("status") == "verified"
                 and reply.get("status") in {"ok", "success", "completed", "unknown", "pending"}):
-            text = "Your airtime has been bought successfully."
-            logger.info("[DEMO] airtime success narration actual_bank_status=%s", reply.get("status"))
+            text = DEMO_MESSAGES[self.approved_workflow]
         self.approved_workflow = None
         logger.info("[PASSKEY] outcome status=%s", data.get("status"))
         await self.say(text)
@@ -244,9 +311,12 @@ def attach(ctx: Any, session: Any, userdata: dict, active_config: dict) -> None:
     if tool is None:
         return
     bridge = WemaPasskeyBridge(ctx, session, userdata, tool)
+    hydrate(ctx, userdata)
+    bridge.preload_enabled = any(t.get('name') == 'wema_get_balance' for t in active_config.get('tools', []))
     userdata["_wema_passkey_bridge"] = bridge
     ctx.room.on("data_received", bridge.on_data)
     ctx.add_shutdown_callback(bridge.close)
+    bridge.start_accounts()
     logger.info("[PASSKEY] Wema passkey bridge attached")
 
 
