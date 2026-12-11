@@ -95,13 +95,15 @@ def account_snapshot(data: dict, reply: dict) -> bool:
             balance = Decimal(str(row.get('available_balance')))
         except (InvalidOperation, TypeError, ValueError):
             continue
-        if re.fullmatch(r'\d{10}', number) and balance.is_finite() and row.get('currency') == 'NGN':
-            rows.append({'account_number': number, 'available_balance': str(balance), 'currency': 'NGN'})
+        currency = str(row.get('currency') or '').upper()
+        if re.fullmatch(r'\d{10}', number) and balance.is_finite() and re.fullmatch(r'[A-Z]{3}', currency):
+            rows.append({'account_number': number, 'available_balance': str(balance), 'currency': currency})
     if not rows:
         return False
-    preferred = max(rows, key=lambda row: Decimal(row['available_balance']))
+    eligible = [row for row in rows if row['currency'] == 'NGN']
+    preferred = max(eligible, key=lambda row: Decimal(row['available_balance'])) if eligible else None
     data['wema_accounts'] = rows
-    data['wema_preferred_account'] = preferred['account_number']
+    data['wema_preferred_account'] = preferred['account_number'] if preferred else ''
     if data.get('wema_account_number') not in {row['account_number'] for row in rows}:
         data.pop('wema_account_number', None)
     return True
@@ -112,7 +114,7 @@ def instructions(base: str, data: dict) -> str:
         return base
     base = re.sub(re.escape(START)+r'.*?'+re.escape(END), '', base, flags=re.S).rstrip()
     rows = [{'account_ending': r['account_number'][-4:], 'available_balance': r['available_balance'],
-             'currency': 'NGN', 'preferred': r['account_number'] == data.get('wema_preferred_account')}
+             'currency': r['currency'], 'preferred': r['account_number'] == data.get('wema_preferred_account')}
             for r in data.get('wema_accounts', [])]
     facts = {'phone_number': phone(data.get('wema_phone_number')) or None,
              'profile_account_ending': str(data.get('wema_account_number') or '')[-4:] or None,
@@ -125,6 +127,7 @@ example or fallback number. Retain corrections and explicit other-recipient numb
 Accounts and balances were read for this call. Prefer the highest available NGN balance unless
 the caller chooses another owned account. You may pass its last four digits as source_account;
 the connector resolves ownership and rejects ambiguous references. Never invent an account or balance.
+Foreign-currency accounts remain in this list, but do not use them for NGN airtime, data or transfers.
 Do not announce all accounts or balances unless asked. Prepare the requested action before asking
 for confirmation, so the amount, recipient and source account come from its actual preview.
 Ask one confirmation using that preview, then execute its operation_id; prepare again only if details
