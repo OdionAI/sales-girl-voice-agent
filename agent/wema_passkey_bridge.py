@@ -12,10 +12,40 @@ from latency_lab.passkey import PasskeyFlow, TOPIC
 
 logger = logging.getLogger(__name__)
 WEMA_BUSINESS = "a0c8cda23b464ee0898c48f9a4d3a444"
+PROGRESS_DELAY_SECONDS = 15
 
 
 def is_wema(userdata: dict) -> bool:
     return str(userdata.get("business_id") or "").replace("-", "").lower() == WEMA_BUSINESS
+
+
+def hold_inactivity(userdata: dict, session: Any) -> bool:
+    if not is_wema(userdata):
+        return False
+    bridge = userdata.get("_wema_passkey_bridge")
+    return bool((bridge is not None and bridge.busy())
+                or str(getattr(session, "agent_state", "")) == "thinking")
+
+
+def inactivity_timeouts(userdata: dict, idle: float, close: float) -> tuple[float, float]:
+    return (max(idle, 30), max(close, 30)) if is_wema(userdata) else (idle, close)
+
+
+def conversation_instructions(instructions: str, userdata: dict) -> str:
+    if not is_wema(userdata):
+        return instructions
+    return instructions + """
+
+WEMA ACTION FEEDBACK:
+The application speaks the initial working acknowledgement, delayed progress,
+device-approval receipt, and passkey outcome. Do not repeat those lines or add
+another 'let me work on that' before or after a tool. Continue naturally with
+the tool's actual result or the one question needed to proceed. When asking
+the caller to confirm a prepared action, ask the question once and wait.
+While an action or approval is pending, the caller is waiting for you: never
+ask 'are you still there?', ask them to repeat the request, or restart it.
+Only report completion when the bank result confirms it.
+"""
 
 
 class WemaPasskeyBridge:
@@ -24,10 +54,15 @@ class WemaPasskeyBridge:
         self.execute_tool = execute_tool
         self.operations: dict[str, str] = {}
         self.request_acknowledged = False
+        self.active_tools = 0
+        self.active_posts = 0
         self.progress: asyncio.Task | None = None
         self.tasks: set[asyncio.Task] = set()
         self.closed = False
         self.flow = PasskeyFlow(send=self.send, post_json=self.post, on_outcome=self.outcome)
+
+    def busy(self) -> bool:
+        return not self.closed and bool(self.active_tools or self.active_posts or self.flow.awaiting())
 
     def caller(self):
         # A ceremony/proof belongs to the single caller, never another agent.
@@ -89,18 +124,17 @@ class WemaPasskeyBridge:
         if path == "/v1/tools/wema_execute_prepared":
             headers["X-Wema-Confirmed-Operation"] = str(body["operation_id"])
         executing = path == "/v1/tools/wema_execute_prepared"
-        if executing:
-            await self.say("Thanks, I've received your approval. I'm checking the bank's response now.")
-            async def bank_wait():
-                await asyncio.sleep(7)
-                await self.say("I'm still waiting for the bank's response.")
-            self.progress = asyncio.create_task(bank_wait())
+        self.active_posts += 1
         try:
+            if executing:
+                await self.say("Thanks, I've received your approval. I'm checking the bank's response now.")
+                self.start_progress("Thank you for your patience. I'm still waiting for the bank's response.")
             async with httpx.AsyncClient(timeout=40, follow_redirects=False) as client:
                 response = await client.post(base + path, json=body, headers=headers)
                 response.raise_for_status()
                 reply = response.json()
         finally:
+            self.active_posts -= 1
             if executing:
                 self.stop_progress()
         logger.info("[PASSKEY] connector path=%s status=%s", path, reply.get("status"))
@@ -115,23 +149,32 @@ class WemaPasskeyBridge:
             self.progress.cancel()
             self.progress = None
 
+    def start_progress(self, text: str) -> None:
+        self.stop_progress()
+        async def delayed():
+            await asyncio.sleep(PROGRESS_DELAY_SECONDS)
+            if self.busy():
+                await self.say(text)
+        self.progress = asyncio.create_task(delayed())
+
     async def before(self, name: str, args: dict) -> None:
         if not name.startswith("wema_"):
             return
+        self.active_tools += 1
         self.stop_progress()
         if (name == "wema_execute_prepared" or name.startswith("wema_prepare_")) and not self.flow.awaiting():
             if not self.request_acknowledged:
                 self.request_acknowledged = True
                 await self.say("Alright, let me work on that now.")
                 logger.info("[PROGRESS] purchase acknowledgement spoken")
-        async def delayed():
-            await asyncio.sleep(5)
-            if not self.flow.awaiting():
-                await self.say("I'm still checking that. I'll let you know as soon as I have the result.")
-        self.progress = asyncio.create_task(delayed())
+        self.start_progress("Thank you for your patience. I'm still working on your request.")
 
     async def result(self, name: str, reply: Any, args: dict) -> Any:
-        self.stop_progress()
+        if not name.startswith("wema_"):
+            return reply
+        self.active_tools = max(0, self.active_tools - 1)
+        if not self.active_tools:
+            self.stop_progress()
         if not isinstance(reply, dict):
             return reply
         payload = reply.get("data") if isinstance(reply.get("data"), dict) else reply
@@ -142,7 +185,7 @@ class WemaPasskeyBridge:
             if operation:
                 self.operations[operation] = "airtime" if "airtime" in name else "transfer"
         if name != "wema_execute_prepared" or payload.get("reason") != "passkey_required":
-            if reply.get("status") in {"failed", "blocked"}:
+            if name == "wema_execute_prepared" and reply.get("status") in {"failed", "blocked"}:
                 self.request_acknowledged = False
             return reply
         operation = operation or str(args.get("operation_id") or "")
