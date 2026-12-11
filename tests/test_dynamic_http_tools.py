@@ -27,6 +27,38 @@ class DynamicHttpToolsTests(unittest.IsolatedAsyncioTestCase):
             room=SimpleNamespace(name="room-123"),
         )
 
+    async def test_wema_cannot_submit_model_supplied_device_proof(self):
+        from agent.dynamic_tools import invoke_dynamic_http_tool
+        with patch("agent.dynamic_tools.httpx.AsyncClient") as client:
+            result = await invoke_dynamic_http_tool(
+                tool={"name": "wema_execute_prepared", "url": "http://connector/v1/tools/wema_execute_prepared"},
+                raw_arguments={"operation_id": "op-1", "authentication_id": "model-id", "fido2_credential_proof": {"id": "invented"}},
+                metadata={})
+        self.assertEqual(result["status"], "failed")
+        client.assert_not_called()
+
+    async def test_wema_hooks_wrap_http_execution_and_return_device_prompt_result(self):
+        from agent.wema_passkey_bridge import before_tool, after_tool
+        events = []
+        class Bridge:
+            async def before(self, name, args): events.append("acknowledgement")
+            async def result(self, name, result, args):
+                events.append("ceremony")
+                return {"status": "ceremony_started"}
+        ctx = self._run_context(["wema_execute_prepared"])
+        ctx.session.userdata["_wema_passkey_bridge"] = Bridge()
+        tools = build_dynamic_http_tools({"tools": [{"name": "wema_execute_prepared", "description": "Execute a prepared action",
+            "url": "http://connector/v1/tools/wema_execute_prepared", "method": "POST",
+            "request_schema": {"type": "object", "properties": {"operation_id": {"type": "string"}}}}]},
+            pre_hook=before_tool, result_hook=after_tool)
+        async def invoke(**kwargs):
+            events.append("connector")
+            return {"status": "blocked", "data": {"reason": "passkey_required"}}
+        with patch("agent.dynamic_tools.invoke_dynamic_http_tool", side_effect=invoke):
+            result = await tools[0](ctx=ctx, raw_arguments={"operation_id": "op-1"})
+        self.assertEqual(events, ["acknowledgement", "connector", "ceremony"])
+        self.assertEqual(result["status"], "ceremony_started")
+
     async def test_dynamic_post_tool_executes_and_returns_json_payload(self) -> None:
         tools = build_dynamic_http_tools(
             {

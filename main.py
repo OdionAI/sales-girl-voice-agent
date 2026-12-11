@@ -61,6 +61,7 @@ from agent.billing_hooks import (
 from agent.agent_config_api import get_runtime_config as get_agent_runtime_config
 from agent import outbound_call_api
 from agent.dynamic_tools import build_dynamic_http_tools
+from agent.wema_passkey_bridge import attach as attach_wema_passkey, before_tool as wema_before_tool, after_tool as wema_after_tool
 from agent.ops_api import (
     create_ticket as ops_create_ticket,
     get_account_overview as ops_get_account_overview,
@@ -4492,9 +4493,12 @@ async def entrypoint(ctx: JobContext):
             stt_engine=stt_engine,
             tts_engine=tts_engine,
         )
+        attach_wema_passkey(ctx, session, userdata, active_agent_config)
         dynamic_tools = build_dynamic_http_tools(
             active_agent_config,
             excluded_tool_names=set(BUILTIN_RUNTIME_TOOL_NAMES),
+            pre_hook=wema_before_tool,
+            result_hook=wema_after_tool,
         )
         if dynamic_tools:
             logger.info(
@@ -4673,9 +4677,12 @@ async def entrypoint(ctx: JobContext):
             stt_engine=stt_engine,
             tts_engine=tts_engine,
         )
+        attach_wema_passkey(ctx, session, userdata, active_agent_config)
         dynamic_tools = build_dynamic_http_tools(
             active_agent_config,
             excluded_tool_names=set(BUILTIN_RUNTIME_TOOL_NAMES),
+            pre_hook=wema_before_tool,
+            result_hook=wema_after_tool,
         )
         if dynamic_tools:
             logger.info(
