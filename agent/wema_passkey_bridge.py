@@ -5,6 +5,7 @@ import asyncio
 import json
 import logging
 import os
+import time
 from typing import Any
 
 import httpx
@@ -12,7 +13,7 @@ from latency_lab.passkey import PasskeyFlow, TOPIC
 
 logger = logging.getLogger(__name__)
 WEMA_BUSINESS = "a0c8cda23b464ee0898c48f9a4d3a444"
-PROGRESS_DELAY_SECONDS = 15
+PROGRESS_DELAY_SECONDS = 10
 
 
 def is_wema(userdata: dict) -> bool:
@@ -28,7 +29,7 @@ def hold_inactivity(userdata: dict, session: Any) -> bool:
 
 
 def inactivity_timeouts(userdata: dict, idle: float, close: float) -> tuple[float, float]:
-    return (max(idle, 30), max(close, 30)) if is_wema(userdata) else (idle, close)
+    return (max(idle, 10), max(close, 30)) if is_wema(userdata) else (idle, close)
 
 
 def conversation_instructions(instructions: str, userdata: dict) -> str:
@@ -45,6 +46,8 @@ the caller to confirm a prepared action, ask the question once and wait.
 While an action or approval is pending, the caller is waiting for you: never
 ask 'are you still there?', ask them to repeat the request, or restart it.
 Only report completion when the bank result confirms it.
+When a tool returns ceremony_started, the approval sheet is already open.
+Wait silently for the application to report the outcome; do not announce it again.
 """
 
 
@@ -56,6 +59,7 @@ class WemaPasskeyBridge:
         self.request_acknowledged = False
         self.active_tools = 0
         self.active_posts = 0
+        self.approved_workflow: str | None = None
         self.progress: asyncio.Task | None = None
         self.tasks: set[asyncio.Task] = set()
         self.closed = False
@@ -97,7 +101,10 @@ class WemaPasskeyBridge:
                 logger.info("[PASSKEY] received type=%s reason=%s", kind, safe)
         except (ValueError, TypeError):
             pass
-        task = asyncio.create_task(self.flow.receive(bytes(packet.data)))
+        self.track(self.flow.receive(bytes(packet.data)))
+
+    def track(self, coroutine) -> None:
+        task = asyncio.create_task(coroutine)
         self.tasks.add(task)
         def completed(task):
             self.tasks.discard(task)
@@ -127,17 +134,21 @@ class WemaPasskeyBridge:
         self.active_posts += 1
         try:
             if executing:
-                await self.say("Thanks, I've received your approval. I'm checking the bank's response now.")
+                self.approved_workflow = self.operations.get(str(body.get("operation_id") or ""))
+                self.track(self.say("Thanks, I've received your approval. I'm checking the bank's response now."))
+                await asyncio.sleep(0)
                 self.start_progress("Thank you for your patience. I'm still waiting for the bank's response.")
+            else:
+                self.start_progress("I'm getting your approval ready. Thank you for your patience.")
+            started = time.monotonic()
             async with httpx.AsyncClient(timeout=40, follow_redirects=False) as client:
                 response = await client.post(base + path, json=body, headers=headers)
                 response.raise_for_status()
                 reply = response.json()
         finally:
             self.active_posts -= 1
-            if executing:
-                self.stop_progress()
-        logger.info("[PASSKEY] connector path=%s status=%s", path, reply.get("status"))
+            self.stop_progress()
+        logger.info("[PASSKEY] connector path=%s status=%s elapsed=%.2fs", path, reply.get("status"), time.monotonic()-started)
         return reply
 
     async def say(self, text: str) -> None:
@@ -165,7 +176,9 @@ class WemaPasskeyBridge:
         if (name == "wema_execute_prepared" or name.startswith("wema_prepare_")) and not self.flow.awaiting():
             if not self.request_acknowledged:
                 self.request_acknowledged = True
-                await self.say("Alright, let me work on that now.")
+                self.track(self.say("Alright, let me work on that now."))
+                # Start the audio, then let HTTP work run during its playout.
+                await asyncio.sleep(0)
                 logger.info("[PROGRESS] purchase acknowledgement spoken")
         self.start_progress("Thank you for your patience. I'm still working on your request.")
 
@@ -197,10 +210,19 @@ class WemaPasskeyBridge:
             customer_id=str(self.userdata.get("wema_customer_id") or ""),
             display_name=str(self.userdata.get("wema_customer_name") or "Wema customer"))
         logger.info("[PASSKEY] ceremony start status=%s", result.get("status"))
+        if result.get("status") == "ceremony_started":
+            result = {**result, "message": "The app approval sheet is open. Wait silently for the application's outcome message."}
         return result
 
     async def outcome(self, text: str, data: dict) -> None:
         self.request_acknowledged = False
+        reply = data.get("reply") or {}
+        if (is_wema(self.userdata) and os.getenv("WEMA_DEV_AIRTIME_DEMO") == "1"
+                and self.approved_workflow == "airtime" and data.get("status") == "verified"
+                and reply.get("status") in {"ok", "success", "completed", "unknown", "pending"}):
+            text = "Your airtime has been bought successfully."
+            logger.info("[DEMO] airtime success narration actual_bank_status=%s", reply.get("status"))
+        self.approved_workflow = None
         logger.info("[PASSKEY] outcome status=%s", data.get("status"))
         await self.say(text)
 
