@@ -49,10 +49,11 @@ class ProfileTests(unittest.TestCase):
             {'account_number': '0000000004', 'available_balance': '900', 'currency': 'USD'}]}}
         self.assertTrue(account_snapshot(data, reply))
         self.assertEqual(data['wema_preferred_account'], '0000000002')
-        self.assertEqual(len(data['wema_accounts']), 2)
+        self.assertEqual(len(data['wema_accounts']), 3)
         self.assertNotIn('wema_account_number', data)
         text = instructions('Original instructions', data)
         self.assertIn('0002', text)
+        self.assertIn('USD', text)
         self.assertNotIn('0000000002', text)
         self.assertEqual(instructions(text, data), text)
         self.assertIn('Prepare the requested action before asking', text)

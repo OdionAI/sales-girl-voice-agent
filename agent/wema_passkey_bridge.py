@@ -108,7 +108,7 @@ class WemaPasskeyBridge:
             if kind == 'session_context':
                 hydrate(self.ctx, self.userdata)
                 if native_profile(self.userdata, envelope):
-                    logger.info('[CONTEXT] native caller phone received')
+                    logger.info('[CONTEXT] native caller phone received ending=%s', self.userdata['wema_phone_number'][-4:])
                     self.track(self.refresh_context())
                 self.start_accounts()
             if kind in {"session_context", "fido2_proof", "fido2_failed", "fido2_cancelled"}:
@@ -140,7 +140,8 @@ class WemaPasskeyBridge:
         try:
             reply = await self.post('/v1/tools/wema_get_balance', {}, silent=True)
             if account_snapshot(self.userdata, reply):
-                logger.info('[CONTEXT] account preload ready count=%d', len(self.userdata['wema_accounts']))
+                logger.info('[CONTEXT] account preload ready count=%d preferred_ending=%s',
+                    len(self.userdata['wema_accounts']), self.userdata.get('wema_preferred_account', '')[-4:])
                 await self.refresh_context()
             else:
                 logger.warning('[CONTEXT] account preload unavailable')

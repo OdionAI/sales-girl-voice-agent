@@ -54,8 +54,10 @@ Caller context is taken from the job, job-room, room and participant metadata,
 with customer binding preserved. The SDK's targeted session-context phone fills
 a missing phone; it cannot change the server-bound customer. Operator customer,
 phone, alternate-line and account defaults are no longer used by this Wema path.
-A per-call read-only balance preload runs alongside the greeting. Its owned
-NGN accounts and balances update the agent's prompt and preferred source; stale
+A per-call read-only balance preload runs alongside the greeting. All owned
+accounts and balances update the agent's prompt; the preferred source is the
+highest available NGN balance for NGN actions. Foreign-currency accounts remain
+available as context but are not eligible for NGN purchases or transfers. Stale
 or unowned profile accounts are discarded. Tool execution still checks ownership
 and funds. Nothing is cached between customers.
 
