@@ -13,7 +13,7 @@ import time
 import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from deployment.wema.overlay import patch_main
+from deployment.wema.overlay import patch_main, patch_waiting_main, patch_inactivity
 
 NAME = 'wema-main'
 
@@ -68,7 +68,9 @@ def main():
     old = json.loads(run('docker', 'inspect', NAME))[0]
     binds = old['HostConfig'].get('Binds') or []
     source = next(Path(b.split(':')[0]) for b in binds if b.split(':')[1] == '/app/main.py')
-    patched = patch_main(source.read_text())
+    features = next(Path(b.split(':')[0]) for b in binds if b.split(':')[1] == '/app/agent/pre_rvc_features.py')
+    patched = patch_waiting_main(patch_main(source.read_text()))
+    patched_features = patch_inactivity(features.read_text())
     if options.verify_only:
         print('Verified Wema overlay and SSH target')
         return
@@ -78,6 +80,9 @@ def main():
     dest = release / 'wema-main.py'
     dest.write_text(patched)
     os.chmod(dest, 0o600)
+    features_dest = release / 'wema-pre-rvc-features.py'
+    features_dest.write_text(patched_features)
+    os.chmod(features_dest, 0o600)
     tag = 'attentive/wema-voice:' + options.revision[:12]
     base_tag = 'attentive/wema-base:' + old['Image'].split(':')[-1][:16]
     run('docker', 'tag', old['Image'], base_tag)
@@ -105,7 +110,9 @@ def main():
     config['Labels'] = {**(config.get('Labels') or {}),
                         'org.opencontainers.image.revision': options.revision}
     host = copy.deepcopy(old['HostConfig'])
-    host['Binds'] = [str(dest)+':/app/main.py:ro' if b.split(':')[1]=='/app/main.py' else b for b in binds]
+    replacements = {'/app/main.py': dest, '/app/agent/pre_rvc_features.py': features_dest}
+    host['Binds'] = [str(replacements[b.split(':')[1]])+':'+b.split(':')[1]+':ro'
+                     if b.split(':')[1] in replacements else b for b in binds]
     config['HostConfig'] = host
     backup = NAME + '-rollback-' + str(int(time.time()))
     run('docker', 'stop', '--time', '45', NAME)

@@ -11,7 +11,7 @@ two entrypoint branches to attach the existing two-phase PasskeyFlow and tool
 progress hooks. Unknown entrypoints fail before stopping a container.
 
 The release waits for Wema calls to finish, preserves the entire container
-configuration, replaces only the main-module bind and image, and retains the
+configuration, replaces the main-module and inactivity-module binds and image, and retains the
 previous container for rollback. Failed health checks restore it automatically.
 The private previous-container snapshot contains environment credentials and
 stays mode 600 in the server release directory; do not download or commit it.
@@ -22,3 +22,12 @@ only after the matching caller supplies a proof, under the same session and
 operation. The model cannot provide device credential fields. Closing the call
 invalidates pending approval. A short acknowledgement starts the tool stage;
 one delayed update covers slow tools and stops before the Face ID wait.
+
+The Wema inactivity watcher reads the bridge's real tool, connector and device
+approval state, as well as the session's thinking state. Those waits reset its
+quiet clock, preventing a check-in or hangup while the caller waits for work.
+Slow work gets one progress sentence after 15 seconds. Actual caller inactivity
+gets at least 30 seconds before a check-in and 30 more before closure. The model
+is told that the application owns the working messages, so it should continue
+with the result or required confirmation instead of echoing an acknowledgment.
+Number collection, input noise processing and speaker gating are preserved.
