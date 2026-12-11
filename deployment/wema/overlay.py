@@ -50,3 +50,26 @@ def patch_inactivity(source: str) -> str:
         '                continue\n' + guard)
     ast.parse(source)
     return source
+
+
+def patch_caller_context(source: str) -> str:
+    marker = 'from agent.wema_caller_context import hydrate as hydrate_wema_caller, instructions as wema_profile_instructions, opening as wema_opening\n'
+    if marker in source:
+        return source
+    anchor = 'from agent.dynamic_tools import build_dynamic_http_tools\n'
+    defaults = '    _apply_callerd_defaults(userdata)\n'
+    opening = '        opening = _spoken_opening(agent_config)\n'
+    speech = '                session.say(opening, allow_interruptions=not _speaker_interrupt_active(user_data))\n'
+    if any(source.count(value) != 1 for value in (anchor, defaults, opening, speech)):
+        raise ValueError('Caller-context entrypoint changed; refusing patch')
+    tree = ast.parse(source)
+    node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == '_with_session_facts')
+    lines = source.splitlines(keepends=True)
+    lines[node.lineno-1:node.end_lineno] = ['def _with_session_facts(instructions: str, userdata: dict) -> str:\n',
+        '    return wema_profile_instructions(instructions, userdata)\n']
+    source = ''.join(lines).replace(anchor, anchor+marker+'from agent.wema_greeting import speak as speak_wema_opening\n')
+    source = source.replace(defaults, '    hydrate_wema_caller(ctx, userdata)\n')
+    source = source.replace(opening, '        opening = _spoken_opening(agent_config) or wema_opening(user_data, agent_config)\n')
+    source = source.replace(speech, '                speak_wema_opening(session, opening, user_data, agent_config, allow_interruptions=not _speaker_interrupt_active(user_data))\n')
+    ast.parse(source)
+    return source

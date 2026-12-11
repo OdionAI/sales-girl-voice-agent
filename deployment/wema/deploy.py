@@ -13,7 +13,7 @@ import time
 import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from deployment.wema.overlay import patch_main, patch_waiting_main, patch_inactivity
+from deployment.wema.overlay import patch_main, patch_waiting_main, patch_inactivity, patch_caller_context
 
 NAME = 'wema-main'
 
@@ -62,13 +62,13 @@ def main():
     args.add_argument('--release', type=Path, required=True)
     args.add_argument('--revision', required=True)
     args.add_argument('--verify-only', action='store_true')
-    args.add_argument('--airtime-demo', choices=['on', 'off'])
+    args.add_argument('--airtime-demo', '--transaction-demo', dest='airtime_demo', choices=['on', 'off'])
     options = args.parse_args()
     if run('hostname') != 'attentive-lagos-server':
         raise RuntimeError('Wrong server')
     old = json.loads(run('docker', 'inspect', NAME))[0]
     worker_env = dict(item.split('=', 1) for item in old['Config']['Env'] if '=' in item)
-    demo = options.airtime_demo == 'on' if options.airtime_demo is not None else worker_env.get('WEMA_DEV_AIRTIME_DEMO') == '1'
+    demo = options.airtime_demo == 'on' if options.airtime_demo is not None else (worker_env.get('WEMA_DEV_AIRTIME_DEMO') == '1' or worker_env.get('WEMA_DEV_TRANSACTION_DEMO') == '1')
     if demo:
         bank = json.loads(run('docker', 'inspect', 'odion-recovery-lagos-banking-1'))[0]
         bank_env = dict(item.split('=', 1) for item in bank['Config']['Env'] if '=' in item)
@@ -76,10 +76,11 @@ def main():
                 or bank_env.get('WEMA_SANDBOX_BUSINESS_ID', '').replace('-', '').lower() != 'a0c8cda23b464ee0898c48f9a4d3a444'):
             raise RuntimeError('Demo narration requires the approved Wema sandbox connector')
     worker_env['WEMA_DEV_AIRTIME_DEMO'] = '1' if demo else '0'
+    worker_env['WEMA_DEV_TRANSACTION_DEMO'] = '1' if demo else '0'
     binds = old['HostConfig'].get('Binds') or []
     source = next(Path(b.split(':')[0]) for b in binds if b.split(':')[1] == '/app/main.py')
     features = next(Path(b.split(':')[0]) for b in binds if b.split(':')[1] == '/app/agent/pre_rvc_features.py')
-    patched = patch_waiting_main(patch_main(source.read_text()))
+    patched = patch_caller_context(patch_waiting_main(patch_main(source.read_text())))
     patched_features = patch_inactivity(features.read_text())
     if options.verify_only:
         print('Verified Wema overlay and SSH target')

@@ -32,18 +32,43 @@ is told that the application owns the working messages, so it should continue
 with the result or required confirmation instead of echoing an acknowledgment.
 Number collection, input noise processing and speaker gating are preserved.
 
-For the Wema development demo only, select `dev_airtime_demo=true` in the manual
-workflow, or deploy with `--airtime-demo on`. The release validates that the
-approved Wema sandbox executor is enabled. After the matching device approval,
-successful, pending or unknown airtime results are narrated as “Your airtime has
-been bought successfully.” This is demo narration: the connector response and
-bank journal retain the actual status, and the worker does not retry the payment.
-Cancelled/failed approvals, bank rejections and transfers retain their real
-responses. The mode defaults off in code and in the workflow. Disable it with
-`--airtime-demo off` before a production rollout.
+For the Wema development demo only, select `dev_transaction_demo=true` in the manual
+workflow, or deploy with `--transaction-demo on` (`--airtime-demo` remains an alias).
+The release validates that the approved Wema sandbox executor is enabled. After
+a matching device proof for a prepared operation, airtime, data and transfers
+complete locally with their corresponding success sentence. No financial write
+is submitted in this mode, and previous bank journals are preserved. Cancelled,
+expired or unmatched approval cannot complete a demo operation. The bank currently
+exposes Airtime and Transfer ceremonies; the data demo explicitly reuses Airtime.
+This does not implement a production data executor or enable real transfers.
+Code and the workflow default off. Disable with `--transaction-demo off` before
+production. `WEMA_DEV_AIRTIME_DEMO` is retained as a compatibility setting.
 
 The initial acknowledgment plays concurrently with preparation instead of
 delaying the HTTP request. The approval-setup request also gets a progress
 update after 10 seconds, and logs its HTTP duration. Once the native sheet is
 open, the model waits for the application outcome rather than speaking a stale
 approval instruction over the device response.
+
+Caller context is taken from the job, job-room, room and participant metadata,
+with customer binding preserved. The SDK's targeted session-context phone fills
+a missing phone; it cannot change the server-bound customer. Operator customer,
+phone, alternate-line and account defaults are no longer used by this Wema path.
+A per-call read-only balance preload runs alongside the greeting. All owned
+accounts and balances update the agent's prompt; the preferred source is the
+SDK-selected owned NGN account, or the highest available NGN balance when no
+eligible account was supplied. Foreign-currency accounts remain
+available as context but are not eligible for NGN purchases or transfers. Stale
+or unowned profile accounts are discarded. Tool execution still checks ownership
+and funds. Nothing is cached between customers.
+Preparation automatically supplies the preferred NGN account when the model
+omits a source account, preserving any explicit selection. This prevents the
+connector's all-currency numeric-balance default from selecting a foreign account.
+
+Wema has a scripted opening, avoiding first-turn LLM generation. Completed audio
+is cached in the container under a key containing text, business, agent, voice,
+owner, language, seed and runtime voice options. Repeat calls reuse that audio.
+Interrupted synthesis is never cached, corrupted cache falls back to synthesis,
+and the text is added to chat once so the model does not introduce itself again.
+The first call for a voice still synthesizes it. This improves the worker/audio
+portion of startup; SDK API bootstrap latency is measured separately.
