@@ -65,6 +65,17 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(opening({}, {'name': 'Saw'}), '')
         self.assertIn('Saw', opening(data, {'name': 'SAW'}))
 
+    def test_each_call_keeps_its_own_sdk_selected_account_ahead_of_balance_default(self):
+        first = {'business_id': BUSINESS, 'wema_account_number': '0000000001'}
+        second = {'business_id': BUSINESS, 'wema_account_number': '0000000002'}
+        reply = {'status': 'ok', 'data': {'accounts': [
+            {'account_number': '0000000001', 'available_balance': '100', 'currency': 'NGN'},
+            {'account_number': '0000000002', 'available_balance': '500', 'currency': 'NGN'}]}}
+        account_snapshot(first, reply)
+        account_snapshot(second, reply)
+        self.assertEqual(first['wema_preferred_account'], '0000000001')
+        self.assertEqual(second['wema_preferred_account'], '0000000002')
+
     def test_main_patch_removes_fallback_use_and_keeps_other_entrypoints(self):
         source = ('from agent.dynamic_tools import build_dynamic_http_tools\n'
             'def _with_session_facts(instructions, userdata):\n    return "legacy"\n'
