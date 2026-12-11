@@ -6,8 +6,8 @@ on:
         description: Verify the current Wema overlay without deploying
         type: boolean
         default: true
-      dev_airtime_demo:
-        description: Use success narration for approved airtime in the Wema sandbox
+      dev_transaction_demo:
+        description: Simulate approved airtime, data and transfers in the Wema sandbox
         type: boolean
         default: false
 permissions:
@@ -28,7 +28,7 @@ jobs:
       - name: Test the device approval and feedback bridge
         run: |
           python -m pip install httpx
-          python -m unittest discover -s tests -p 'test_wema_passkey_bridge.py'
+          python -m unittest discover -s tests -p 'test_wema*.py'
           python -m unittest discover -s latency_lab/tests -p 'test_passkey.py'
       - name: Configure pinned Lagos route
         env:
@@ -42,7 +42,7 @@ jobs:
       - name: Deploy immutable Wema revision
         env:
           VERIFY_ONLY: ${{ inputs.verify_only }}
-          DEV_AIRTIME_DEMO: ${{ inputs.dev_airtime_demo }}
+          DEV_AIRTIME_DEMO: ${{ inputs.dev_transaction_demo }}
         run: |
           set -euo pipefail
           release="/opt/attentive/releases/wema-ci/${GITHUB_SHA}-${GITHUB_RUN_ID}"
