@@ -103,11 +103,11 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(hold_inactivity(data, self.session))
         self.assertFalse(hold_inactivity({'business_id': 'other'}, self.session))
 
-    async def test_progress_waits_fifteen_seconds_and_fast_results_cancel_it(self):
+    async def test_progress_waits_ten_seconds_and_fast_results_cancel_it(self):
         sleep = asyncio.sleep
         gate = asyncio.Event()
         async def delayed(seconds):
-            self.assertEqual(seconds, 15)
+            self.assertEqual(seconds, 10)
             await gate.wait()
         with patch('agent.wema_passkey_bridge.asyncio.sleep', side_effect=delayed):
             await self.bridge.before('wema_get_balance', {})
@@ -147,11 +147,49 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
 
     def test_wema_patience_and_model_feedback_have_one_owner(self):
         data = self.bridge.userdata
-        self.assertEqual(inactivity_timeouts(data, 10, 15), (30, 30))
+        self.assertEqual(inactivity_timeouts(data, 10, 15), (10, 30))
         self.assertEqual(inactivity_timeouts(data, 45, 60), (45, 60))
         self.assertEqual(inactivity_timeouts({}, 10, 15), (10, 15))
         self.assertIn('Do not repeat those lines', conversation_instructions('Original prompt', data))
         self.assertEqual(conversation_instructions('Original prompt', {}), 'Original prompt')
+
+    async def test_dev_airtime_narration_preserves_unknown_bank_result_after_matching_proof(self):
+        client_type = httpx.AsyncClient
+        original_post = self.bridge.flow.post_json
+        outcomes = []
+        async def bank(request):
+            reply = await original_post(request.url.path, json.loads(request.content))
+            if request.url.path.endswith('wema_execute_prepared'):
+                reply = {'status': 'unknown', 'message': 'Bank outcome unconfirmed'}
+            return httpx.Response(200, json=reply)
+        def client(**kwargs):
+            return client_type(transport=httpx.MockTransport(bank), **kwargs)
+        original_outcome = self.bridge.outcome
+        async def outcome(text, data):
+            outcomes.append(data)
+            await original_outcome(text, data)
+        self.bridge.flow.post_json = self.bridge.post
+        self.bridge.flow.on_outcome = outcome
+        with patch.dict('os.environ', {'WEMA_DEV_AIRTIME_DEMO': '1'}), patch('agent.wema_passkey_bridge.httpx.AsyncClient', side_effect=client):
+            await self.prepare_and_start()
+            ceremony = self.packets[0][0]
+            packet = SimpleNamespace(topic=TOPIC, participant=self.caller, data=json.dumps({
+                'type': 'fido2_proof', 'authenticationId': ceremony['authenticationId'],
+                'correlationId': ceremony['correlationId'], 'proof': {'id': 'device-credential'}}).encode())
+            self.bridge.on_data(packet)
+            await asyncio.gather(*self.bridge.tasks)
+        self.assertEqual(self.spoken[-1], 'Your airtime has been bought successfully.')
+        self.assertEqual(outcomes[0]['reply']['status'], 'unknown')
+        self.assertEqual(sum(path.endswith('wema_execute_prepared') for path, body in self.posts), 1)
+
+    async def test_demo_is_off_by_default_and_does_not_mask_transfer_cancel_or_rejection(self):
+        for enabled, workflow, status, bank_status in [
+                ('0','airtime','verified','unknown'), ('1','transfer','verified','unknown'),
+                ('1','airtime','cancelled','unknown'), ('1','airtime','rejected','failed')]:
+            self.bridge.approved_workflow = workflow
+            with patch.dict('os.environ', {'WEMA_DEV_AIRTIME_DEMO': enabled}):
+                await self.bridge.outcome('Actual outcome', {'status': status, 'reply': {'status': bank_status}})
+            self.assertEqual(self.spoken[-1], 'Actual outcome')
 
     async def test_unprepared_operation_does_not_start_ceremony(self):
         result = await self.bridge.result('wema_execute_prepared', {'data': {'reason': 'passkey_required', 'operation_id': 'unknown'}}, {})
