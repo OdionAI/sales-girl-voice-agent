@@ -6,6 +6,10 @@ on:
         description: Verify the current Wema overlay without deploying
         type: boolean
         default: true
+      dev_airtime_demo:
+        description: Use success narration for approved airtime in the Wema sandbox
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -38,11 +42,13 @@ jobs:
       - name: Deploy immutable Wema revision
         env:
           VERIFY_ONLY: ${{ inputs.verify_only }}
+          DEV_AIRTIME_DEMO: ${{ inputs.dev_airtime_demo }}
         run: |
           set -euo pipefail
           release="/opt/attentive/releases/wema-ci/${GITHUB_SHA}-${GITHUB_RUN_ID}"
           ssh lagos-app "install -d -m 700 '$release'"
           git archive HEAD | ssh lagos-app "tar -xf - --no-same-owner -C '$release'"
-          args=()
+          args=(--airtime-demo off)
+          if [[ "$DEV_AIRTIME_DEMO" == true ]]; then args=(--airtime-demo on); fi
           if [[ "$VERIFY_ONLY" == true ]]; then args+=(--verify-only); fi
           ssh lagos-app python3 "$release/deployment/wema/deploy.py" --release "$release" --revision "$GITHUB_SHA" "${args[@]}"
