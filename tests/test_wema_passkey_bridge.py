@@ -69,6 +69,15 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.gather(*self.bridge.tasks)
         self.assertEqual(len(self.posts), 2, 'Replayed proof must never execute twice')
 
+    async def test_prepare_and_execute_share_one_acknowledgement(self):
+        await self.bridge.before('wema_prepare_airtime_purchase', {})
+        await self.bridge.result('wema_prepare_airtime_purchase', {'status': 'prepared', 'data': {'operation_id': 'op-1'}}, {})
+        await self.bridge.before('wema_execute_prepared', {'operation_id': 'op-1'})
+        self.assertEqual(self.spoken, ['Alright, let me work on that now.'])
+        await self.bridge.result('wema_execute_prepared', {'status': 'failed'}, {})
+        await self.bridge.before('wema_prepare_airtime_purchase', {})
+        self.assertEqual(len(self.spoken), 2, 'A new request after a result is acknowledged again')
+
     async def test_unprepared_operation_does_not_start_ceremony(self):
         result = await self.bridge.result('wema_execute_prepared', {'data': {'reason': 'passkey_required', 'operation_id': 'unknown'}}, {})
         self.assertEqual(result['status'], 'blocked')
