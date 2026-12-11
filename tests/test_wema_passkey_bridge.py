@@ -239,6 +239,16 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any('08000000001' in text for text in updates))
         self.assertFalse(self.spoken, 'Preloading must not speak over the opening')
 
+    async def test_prepare_defaults_to_preloaded_ngn_account_without_overriding_caller_selection(self):
+        self.bridge.userdata['wema_preferred_account'] = '0000000001'
+        args = {'amount': '500'}
+        await self.bridge.before('wema_prepare_airtime_purchase', args)
+        self.assertEqual(args['source_account'], '0000000001')
+        await self.bridge.result('wema_prepare_airtime_purchase', {'status': 'prepared'}, args)
+        explicit = {'amount': '500', 'source_account': '0000000002'}
+        await self.bridge.before('wema_prepare_airtime_purchase', explicit)
+        self.assertEqual(explicit['source_account'], '0000000002')
+
     async def test_unprepared_operation_does_not_start_ceremony(self):
         result = await self.bridge.result('wema_execute_prepared', {'data': {'reason': 'passkey_required', 'operation_id': 'unknown'}}, {})
         self.assertEqual(result['status'], 'blocked')
