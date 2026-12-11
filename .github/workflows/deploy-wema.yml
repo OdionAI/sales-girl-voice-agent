@@ -1,0 +1,48 @@
+name: Deploy Wema voice overlay
+on:
+  workflow_dispatch:
+    inputs:
+      verify_only:
+        description: Verify the current Wema overlay without deploying
+        type: boolean
+        default: true
+permissions:
+  contents: read
+concurrency:
+  group: wema-voice-release
+  cancel-in-progress: false
+jobs:
+  wema:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Test the device approval and feedback bridge
+        run: |
+          python -m pip install httpx
+          python -m unittest discover -s tests -p 'test_wema_passkey_bridge.py'
+          python -m unittest discover -s latency_lab/tests -p 'test_passkey.py'
+      - name: Configure pinned Lagos route
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.LAGOS_SSH_PRIVATE_KEY || secrets.HUAWEI_SSH_PRIVATE_KEY }}
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/lagos_deploy_key
+          chmod 600 ~/.ssh/lagos_deploy_key
+          cp deployment/lagos/known_hosts ~/.ssh/lagos_known_hosts
+          cp deployment/lagos/ssh_config ~/.ssh/config
+      - name: Deploy immutable Wema revision
+        env:
+          VERIFY_ONLY: ${{ inputs.verify_only }}
+        run: |
+          set -euo pipefail
+          release="/opt/attentive/releases/wema-ci/${GITHUB_SHA}-${GITHUB_RUN_ID}"
+          ssh lagos-app "install -d -m 700 '$release'"
+          git archive HEAD | ssh lagos-app "tar -xf - --no-same-owner -C '$release'"
+          args=()
+          if [[ "$VERIFY_ONLY" == true ]]; then args+=(--verify-only); fi
+          ssh lagos-app python3 "$release/deployment/wema/deploy.py" --release "$release" --revision "$GITHUB_SHA" "${args[@]}"
