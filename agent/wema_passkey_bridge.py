@@ -244,6 +244,9 @@ class WemaPasskeyBridge:
         self.start_progress("Thank you for your patience. I'm still working on your request.")
         if self.context_task is not None and not self.context_task.done():
             await asyncio.shield(self.context_task)
+        if (name.startswith('wema_prepare_') and isinstance(args, dict) and not args.get('source_account')
+                and self.userdata.get('wema_preferred_account')):
+            args['source_account'] = self.userdata['wema_preferred_account']
 
     async def result(self, name: str, reply: Any, args: dict) -> Any:
         if not name.startswith("wema_"):

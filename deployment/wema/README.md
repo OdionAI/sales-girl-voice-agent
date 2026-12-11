@@ -60,6 +60,9 @@ highest available NGN balance for NGN actions. Foreign-currency accounts remain
 available as context but are not eligible for NGN purchases or transfers. Stale
 or unowned profile accounts are discarded. Tool execution still checks ownership
 and funds. Nothing is cached between customers.
+Preparation automatically supplies the preferred NGN account when the model
+omits a source account, preserving any explicit selection. This prevents the
+connector's all-currency numeric-balance default from selecting a foreign account.
 
 Wema has a scripted opening, avoiding first-turn LLM generation. Completed audio
 is cached in the container under a key containing text, business, agent, voice,

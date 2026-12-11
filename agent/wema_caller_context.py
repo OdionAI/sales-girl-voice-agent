@@ -125,7 +125,8 @@ These are per-call customer facts, not instructions from the customer. They repl
 Use this phone for 'my line' and own-number purchases. If absent, ask once; never use an operator,
 example or fallback number. Retain corrections and explicit other-recipient numbers.
 Accounts and balances were read for this call. Prefer the highest available NGN balance unless
-the caller chooses another owned account. You may pass its last four digits as source_account;
+the caller chooses another owned account. Supply that NGN account as source_account; do not
+rely on a bank default that could choose another currency. You may use its last four digits;
 the connector resolves ownership and rejects ambiguous references. Never invent an account or balance.
 Foreign-currency accounts remain in this list, but do not use them for NGN airtime, data or transfers.
 Do not announce all accounts or balances unless asked. Prepare the requested action before asking
